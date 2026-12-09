@@ -1,0 +1,20 @@
+[
+  {
+    "id": "node-001",
+    "name": "node-001-example",
+    "host": "203.0.113.11",
+    "port": 22,
+    "username": "cc",
+    "privateKeyPath": "C:\\path\\to\\your-key.pem",
+    "group": "cluster"
+  },
+  {
+    "id": "node-002",
+    "name": "node-002-example",
+    "host": "203.0.113.12",
+    "port": 22,
+    "username": "cc",
+    "privateKeyPath": "C:\\path\\to\\your-key.pem",
+    "group": "cluster"
+  }
+]

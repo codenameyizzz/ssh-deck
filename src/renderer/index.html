@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
+  <title>SSH Deck — Cloud Node Console</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Titlebar & Workspace Toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btnToggleRail" class="icon-btn" title="Toggle Node Rail" aria-label="Toggle Node Rail">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/>
+            <line x1="5.5" y1="2.5" x2="5.5" y2="13.5"/>
+          </svg>
+        </button>
+        <div class="brand">
+          <svg class="brand-mark" width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <rect x="1.5" y="1.5" width="5.5" height="5.5" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="9" y="1.5" width="5.5" height="5.5" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+            <rect x="1.5" y="9" width="5.5" height="5.5" stroke="currentColor" stroke-width="1.5" opacity="0.5"/>
+            <rect x="9" y="9" width="5.5" height="5.5" fill="currentColor"/>
+          </svg>
+          <span class="brand-title">SSH DECK</span>
+        </div>
+        <span id="clusterSummaryBadge" class="status-pill">0 / 0 ONLINE</span>
+      </div>
+
+      <div class="topbar-center">
+        <div class="tool-group">
+          <button id="btnConnectAll" class="btn btn-primary" title="Connect all configured nodes">Connect All</button>
+          <button id="btnDisconnectAll" class="btn" title="Disconnect all active nodes">Disconnect</button>
+          <button id="btnOpenAll" class="btn" title="Open windows for all connected nodes">Open All</button>
+        </div>
+        <div class="toolbar-sep"></div>
+        <div class="segmented" role="group" aria-label="Workspace View Mode">
+          <button id="btnModeGrid" class="seg-btn" data-view-mode="grid" title="Fixed Grid layout (non-overlapping)">Fixed Grid</button>
+          <button id="btnModeFloat" class="seg-btn active" data-view-mode="floating" title="Draggable & resizable floating windows">Floating</button>
+        </div>
+        <div id="gridColsGroup" class="segmented hidden" role="group" aria-label="Grid Columns">
+          <button class="seg-btn active" data-grid-cols="auto" title="Auto columns">Auto</button>
+          <button class="seg-btn" data-grid-cols="1" title="1 column">1C</button>
+          <button class="seg-btn" data-grid-cols="2" title="2 columns">2C</button>
+          <button class="seg-btn" data-grid-cols="3" title="3 columns">3C</button>
+        </div>
+        <div id="floatToolsGroup" class="tool-group">
+          <button id="btnTile" class="btn" title="Auto-arrange floating windows into a grid">Tile</button>
+          <button id="btnCascade" class="btn" title="Cascade floating windows">Cascade</button>
+          <button id="btnMinimizeAll" class="btn" title="Minimize all open windows">Min All</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnToggleBroadcast" class="btn btn-quiet" title="Broadcast one command to all connected nodes">Broadcast</button>
+        <button id="btnToggleLogs" class="btn btn-quiet" title="Toggle Session Activity Log">
+          <span>Logs</span>
+          <span id="logCountBadge" class="count-chip">0</span>
+        </button>
+        <button id="btnTheme" class="btn btn-quiet" title="Switch Dark / Light Theme">
+          <span id="themeLabel">Light</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="main-shell">
+      <!-- Left Node Inventory Rail -->
+      <aside id="nodeRail" class="node-rail">
+        <div class="rail-header">
+          <span class="section-label">CLOUD INVENTORY</span>
+          <button id="btnAddNode" class="btn btn-sm">+ Node</button>
+        </div>
+        <div class="rail-search-wrap">
+          <input id="nodeSearch" type="text" class="search-input" placeholder="Filter hostname or IP..." autocomplete="off" />
+        </div>
+        <div id="nodeList" class="node-list"></div>
+        <div class="rail-footer">
+          <span class="mono-dim" id="keyHint">Local IPC · SSH2 + SFTP</span>
+        </div>
+      </aside>
+
+      <!-- Floating / Fixed-Grid Window Arena -->
+      <main id="workspaceWrap" class="workspace-wrap">
+        <!-- Optional Multi-Node Broadcast Command Strip -->
+        <div id="broadcastBar" class="broadcast-bar hidden">
+          <span class="section-label">BROADCAST</span>
+          <input id="broadcastInput" type="text" class="path-input" placeholder="Send command to all connected node terminals (Enter to run)..." autocomplete="off" />
+          <button id="btnBroadcastSend" class="btn btn-primary btn-sm">Run on All Online</button>
+          <button id="btnBroadcastCtrlC" class="btn btn-danger btn-sm" title="Send Ctrl+C interrupt to all connected terminals">Ctrl+C All</button>
+          <button id="btnCloseBroadcast" class="icon-btn" aria-label="Close broadcast bar">&times;</button>
+        </div>
+
+        <div id="workspace" class="workspace mode-floating">
+          <div id="emptyState" class="empty-state">
+            <div class="empty-card">
+              <div class="empty-eyebrow">MULTI-WINDOW SSH WORKSPACE</div>
+              <h1 class="empty-title">Connect to your cloud nodes</h1>
+              <p class="empty-desc">
+                Select any node on the left rail to open a monitoring window with a live interactive terminal, SFTP file browser, and real-time hardware/SSD telemetry. Switch between Fixed Grid and Floating windows anytime.
+              </p>
+              <div class="empty-actions">
+                <button id="btnEmptyConnectGrid" class="btn btn-primary">Connect All (Fixed Grid)</button>
+                <button id="btnEmptyConnectTile" class="btn">Connect All (Floating)</button>
+                <button id="btnEmptyAddNode" class="btn">Add Node</button>
+              </div>
+              <div class="empty-shortcuts">
+                <span><kbd>Fixed Grid</kbd> clean synced monitoring</span>
+                <span><kbd>Floating</kbd> drag &amp; resize freely</span>
+                <span><kbd>Double-click</kbd> header to maximize</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Slide-up Session Log Drawer -->
+        <section id="logDrawer" class="log-drawer hidden">
+          <div class="log-drawer-header">
+            <div class="log-drawer-title">
+              <span class="section-label">SESSION ACTIVITY LOG</span>
+              <span id="logFilePathLabel" class="mono-dim"></span>
+            </div>
+            <div class="log-drawer-actions">
+              <button id="btnCloseLogs" class="btn btn-sm">Close</button>
+            </div>
+          </div>
+          <div id="logEntries" class="log-entries"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom Window Dock / Taskbar -->
+    <footer class="dock">
+      <div id="dockWindows" class="dock-windows">
+        <span class="dock-placeholder">No open node windows</span>
+      </div>
+      <div class="dock-meta">
+        <span id="dockStats" class="mono-dim">0 windows</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Add / Edit Node Modal -->
+  <div id="hostModalBackdrop" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="hostModalTitle">
+      <div class="modal-header">
+        <h2 id="hostModalTitle" class="modal-title">Add SSH Node</h2>
+        <button id="btnCloseModal" class="icon-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="hostForm" class="modal-body">
+        <input type="hidden" id="fieldId" />
+        <div class="form-row">
+          <label for="fieldName">Node Name / Alias</label>
+          <input id="fieldName" type="text" required placeholder="e.g. ssd-005-lease-after-ns" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="fieldHost">Host / IP Address</label>
+            <input id="fieldHost" type="text" required placeholder="192.5.87.211" />
+          </div>
+          <div class="form-row">
+            <label for="fieldPort">Port</label>
+            <input id="fieldPort" type="number" value="22" min="1" max="65535" required />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="fieldUser">Username</label>
+            <input id="fieldUser" type="text" value="cc" required />
+          </div>
+          <div class="form-row">
+            <label for="fieldGroup">Group</label>
+            <input id="fieldGroup" type="text" value="chameleon-ssd" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="fieldKey">Private Key Path (.pem)</label>
+          <div class="input-with-btn">
+            <input id="fieldKey" type="text" required placeholder="C:\key\yizzz-mj-trace.pem" />
+            <button type="button" id="btnPickKey" class="btn">Browse</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btnDeleteHost" class="btn btn-danger hidden">Delete</button>
+          <div class="modal-footer-right">
+            <button type="button" id="btnCancelModal" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Node</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

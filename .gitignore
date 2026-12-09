@@ -1,0 +1,17 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local private inventory, logs, and SSH keys
+hosts.json
+ssh-login-history.log
+ssh-status-report.md
+*.log
+*.pem
+*.key
+*.ppk
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
