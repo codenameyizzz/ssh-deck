@@ -65,7 +65,18 @@
     viewMode: localStorage.getItem('sshdeck-view-mode') || 'grid',
     gridCols: localStorage.getItem('sshdeck-grid-cols') || 'auto',
     searchQuery: '',
-    logs: []
+    logs: [],
+    chameleon: {
+      configured: false,
+      snapshot: null,
+      error: null,
+      config: null,
+      activeTab: 'leases',
+      calNodeType: 'storage_nvme',
+      calDays: 7
+    },
+    backups: [],
+    backupBusy: new Set()
   };
 
   // DOM refs
@@ -89,6 +100,32 @@
     floatToolsGroup: document.getElementById('floatToolsGroup'),
     broadcastBar: document.getElementById('broadcastBar'),
     broadcastInput: document.getElementById('broadcastInput'),
+    // Chameleon Lease Guard panel
+    chameleonBadge: document.getElementById('chameleonBadge'),
+    chameleonBackdrop: document.getElementById('chameleonBackdrop'),
+    chameleonProjectLabel: document.getElementById('chameleonProjectLabel'),
+    chameleonErrorBanner: document.getElementById('chameleonErrorBanner'),
+    leaseSummaryStrip: document.getElementById('leaseSummaryStrip'),
+    leasesTableWrap: document.getElementById('leasesTableWrap'),
+    calNodeType: document.getElementById('calNodeType'),
+    calDays: document.getElementById('calDays'),
+    calGridWrap: document.getElementById('calGridWrap'),
+    instancesTableWrap: document.getElementById('instancesTableWrap'),
+    chameleonSettingsForm: document.getElementById('chameleonSettingsForm'),
+    cfgAuthUrl: document.getElementById('cfgAuthUrl'),
+    cfgCredId: document.getElementById('cfgCredId'),
+    cfgCredSecret: document.getElementById('cfgCredSecret'),
+    cfgDefaultUser: document.getElementById('cfgDefaultUser'),
+    cfgPollSec: document.getElementById('cfgPollSec'),
+    cfgDefaultKey: document.getElementById('cfgDefaultKey'),
+    cfgNotifyEnabled: document.getElementById('cfgNotifyEnabled'),
+    cfgAutoExtend: document.getElementById('cfgAutoExtend'),
+    cfgAutoBackup: document.getElementById('cfgAutoBackup'),
+    cfgRemotePaths: document.getElementById('cfgRemotePaths'),
+    cfgBackupDir: document.getElementById('cfgBackupDir'),
+    cfgTestResult: document.getElementById('cfgTestResult'),
+    backupStatusLine: document.getElementById('backupStatusLine'),
+    backupListWrap: document.getElementById('backupListWrap'),
     // Modal
     hostModalBackdrop: document.getElementById('hostModalBackdrop'),
     hostModalTitle: document.getElementById('hostModalTitle'),
@@ -132,6 +169,50 @@
     if (d > 0) return `${d}d ${h}h ${m}m`;
     if (h > 0) return `${h}h ${m}m`;
     return `${m}m`;
+  }
+
+  function formatRemaining(ms) {
+    if (ms == null || Number.isNaN(ms)) return '—';
+    if (ms <= 0) return 'expired';
+    const totalMin = Math.floor(ms / 60000);
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    const m = totalMin % 60;
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function formatLocalDateTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  }
+
+  function normalizeName(str) {
+    return String(str || '').trim().replace(/\.+$/, '').toLowerCase();
+  }
+
+  function findLeaseForHost(host) {
+    const snap = state.chameleon.snapshot;
+    if (!snap || !Array.isArray(snap.leases) || !host) return null;
+    const normHost = normalizeName(host.name);
+    let found = snap.leases.find((l) => l.status === 'ACTIVE' && normalizeName(l.name) === normHost);
+    if (found) return found;
+    found = snap.leases.find((l) => normalizeName(l.name) === normHost);
+    if (found) return found;
+    const inst = (snap.instances || []).find((i) => i.floatingIp === host.host);
+    if (inst) {
+      return snap.leases.find((l) => normalizeName(l.name) === normalizeName(inst.name)) || null;
+    }
+    return null;
   }
 
   function getHost(hostId) {
@@ -269,8 +350,10 @@
     const memVal = card.querySelector('[data-c="mem-val"]');
     const memBar = card.querySelector('[data-c="mem-bar"]');
     const errEl = card.querySelector('[data-c="error"]');
+    const leaseEl = card.querySelector('[data-c="lease"]');
     const toggleBtn = card.querySelector('[data-action="toggle-conn"]');
     const openBtn = card.querySelector('[data-action="open-win"]');
+    const backupBtn = card.querySelector('[data-action="backup"]');
 
     dot.className = `status-dot ${conn.status}`;
     rtt.textContent = conn.status === 'connected' && conn.latencyMs != null
@@ -293,6 +376,26 @@
       metricsEl.classList.add('hidden');
     }
 
+    const matchedLease = findLeaseForHost(host);
+    if (matchedLease && leaseEl) {
+      const remMs = matchedLease.endMs - Date.now();
+      const remHrs = remMs / 3600000;
+      const cls = matchedLease.status === 'ERROR' || remHrs <= 6
+        ? 'crit'
+        : remHrs <= 48
+          ? 'warn'
+          : '';
+      leaseEl.className = `node-lease-bar${cls ? ` ${cls}` : ''}`;
+      const rightTag = matchedLease.blockedAfter
+        ? '<span class="queue-tag">QUEUED BEHIND</span>'
+        : matchedLease.inExtendWindow
+          ? '<span class="queue-tag open">EXTEND OPEN</span>'
+          : `<span class="mono-dim">${escapeHtml(matchedLease.status)}</span>`;
+      leaseEl.innerHTML = `<span>Lease ${escapeHtml(formatRemaining(remMs))}</span>${rightTag}`;
+    } else if (leaseEl) {
+      leaseEl.className = 'node-lease-bar hidden';
+    }
+
     if (conn.status === 'error' && conn.lastError) {
       errEl.textContent = conn.lastError;
       errEl.classList.remove('hidden');
@@ -309,6 +412,12 @@
 
     openBtn.textContent = hasWin ? 'Focus' : 'Window';
     openBtn.classList.toggle('btn-primary', hasWin);
+
+    if (backupBtn) {
+      const busy = state.backupBusy.has(hostId);
+      backupBtn.textContent = busy ? 'Saving...' : 'Backup';
+      backupBtn.disabled = busy;
+    }
   }
 
   function renderNodeList() {
@@ -352,10 +461,12 @@
             <div class="mini-bar-track"><div class="mini-bar-fill mem" data-c="mem-bar" style="width:0%"></div></div>
           </div>
         </div>
+        <div class="node-lease-bar hidden" data-c="lease"></div>
         <div class="node-error-msg hidden" data-c="error"></div>
         <div class="node-card-actions">
           <button class="btn btn-sm" data-action="toggle-conn">Connect</button>
           <button class="btn btn-sm" data-action="open-win">Window</button>
+          <button class="btn btn-sm" data-action="backup" title="Backup remote paths via tar/SSH">Backup</button>
           <button class="btn btn-sm btn-quiet" data-action="edit" style="margin-left:auto;">Edit</button>
         </div>
       `;
@@ -374,6 +485,8 @@
             }
           } else if (action === 'open-win') {
             openNodeWindow(host.id, { autoConnect: true });
+          } else if (action === 'backup') {
+            triggerNodeBackup(host.id);
           } else if (action === 'edit') {
             openHostModal(getHost(host.id));
           }
@@ -1467,6 +1580,124 @@
       renderNodeList();
     });
 
+    // Chameleon Lease Guard modal & controls
+    document.getElementById('btnChameleon').addEventListener('click', () => {
+      openChameleonPanel();
+    });
+    document.getElementById('btnCloseChameleon').addEventListener('click', closeChameleonPanel);
+    el.chameleonBackdrop.addEventListener('click', (ev) => {
+      if (ev.target === el.chameleonBackdrop) closeChameleonPanel();
+    });
+    document.getElementById('btnChameleonRefresh').addEventListener('click', async () => {
+      const btn = document.getElementById('btnChameleonRefresh');
+      btn.textContent = 'Refreshing...';
+      btn.disabled = true;
+      try {
+        const res = await api.chameleon.refresh();
+        applyChameleonPayload(res);
+      } finally {
+        btn.textContent = 'Refresh';
+        btn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll('[data-ctab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchChameleonTab(btn.dataset.ctab));
+    });
+
+    el.calNodeType.addEventListener('change', () => {
+      state.chameleon.calNodeType = el.calNodeType.value;
+      renderHostCalendar();
+    });
+
+    el.calDays.addEventListener('change', () => {
+      state.chameleon.calDays = Number(el.calDays.value) || 7;
+      renderHostCalendar();
+    });
+
+    document.getElementById('btnSyncInstances').addEventListener('click', async () => {
+      const btn = document.getElementById('btnSyncInstances');
+      btn.textContent = 'Syncing...';
+      btn.disabled = true;
+      try {
+        const res = await api.chameleon.syncInstances();
+        if (res && res.hosts) {
+          state.hosts = res.hosts;
+          renderNodeList();
+          renderChameleonInstances();
+        }
+      } catch (err) {
+        showChameleonError(`Sync failed: ${err.message}`);
+      } finally {
+        btn.textContent = 'Sync All to SSH Deck';
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btnCfgPickKey').addEventListener('click', async () => {
+      const picked = await api.hosts.pickKey();
+      if (picked) el.cfgDefaultKey.value = picked;
+    });
+
+    document.getElementById('btnPickBackupDir').addEventListener('click', async () => {
+      const picked = await api.backup.pickDir();
+      if (picked) el.cfgBackupDir.value = picked;
+    });
+
+    document.getElementById('btnOpenBackupDir').addEventListener('click', () => {
+      api.backup.openDir();
+    });
+
+    document.getElementById('btnTestNotify').addEventListener('click', () => {
+      api.ui.testNotification();
+      el.cfgTestResult.textContent = 'Sent test Windows desktop notification.';
+    });
+
+    document.getElementById('btnTestChameleon').addEventListener('click', async () => {
+      el.cfgTestResult.textContent = 'Testing Keystone & Blazar API connection...';
+      try {
+        const res = await api.chameleon.test(readChameleonSettingsForm());
+        el.cfgTestResult.textContent = `Connected to project ${res.projectName || res.projectId} (${res.leaseCount} lease(s) found).`;
+      } catch (err) {
+        el.cfgTestResult.textContent = `Test failed: ${err.message}`;
+      }
+    });
+
+    el.chameleonSettingsForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      el.cfgTestResult.textContent = 'Saving settings...';
+      try {
+        state.chameleon.config = await api.chameleon.saveConfig(readChameleonSettingsForm());
+        el.cfgTestResult.textContent = 'Settings saved locally. Polling Chameleon API...';
+        state.backups = await api.backup.list();
+        renderBackupArchives();
+      } catch (err) {
+        el.cfgTestResult.textContent = `Save error: ${err.message}`;
+      }
+    });
+
+    document.getElementById('btnBackupAllNow').addEventListener('click', async () => {
+      const btn = document.getElementById('btnBackupAllNow');
+      btn.textContent = 'Backing up...';
+      btn.disabled = true;
+      el.backupStatusLine.textContent = 'Running tar/SSH backup across all configured nodes...';
+      try {
+        const res = await api.backup.runAll();
+        if (res && res.archives) {
+          state.backups = res.archives;
+          renderBackupArchives();
+        }
+        const okCount = (res.results || []).filter((r) => r.ok).length;
+        const total = (res.results || []).length;
+        el.backupStatusLine.textContent = `Batch backup completed: ${okCount} / ${total} node(s) archived.`;
+      } catch (err) {
+        el.backupStatusLine.textContent = `Batch backup error: ${err.message}`;
+      } finally {
+        btn.textContent = 'Backup All Now';
+        btn.disabled = false;
+      }
+    });
+
     document.getElementById('btnToggleLogs').addEventListener('click', () => {
       el.logDrawer.classList.toggle('hidden');
       fitAllTerminals();
@@ -1521,6 +1752,398 @@
     });
   }
 
+  // Chameleon Lease Guard & Backup Helpers
+  function showChameleonError(msg) {
+    if (!msg) {
+      el.chameleonErrorBanner.classList.add('hidden');
+      el.chameleonErrorBanner.textContent = '';
+    } else {
+      el.chameleonErrorBanner.classList.remove('hidden');
+      el.chameleonErrorBanner.textContent = msg;
+    }
+  }
+
+  function populateChameleonSettingsForm(cfg) {
+    if (!cfg) return;
+    el.cfgAuthUrl.value = cfg.authUrl || 'https://chi.uc.chameleoncloud.org:5000/v3';
+    el.cfgCredId.value = cfg.appCredId || '';
+    el.cfgCredSecret.value = cfg.appCredSecret || '';
+    el.cfgDefaultUser.value = cfg.defaultUsername || 'cc';
+    el.cfgPollSec.value = cfg.pollIntervalSec || 120;
+    el.cfgDefaultKey.value = cfg.defaultPrivateKeyPath || 'C:\\key\\yizzz-mj-trace.pem';
+    el.cfgNotifyEnabled.checked = cfg.notificationsEnabled !== false;
+    el.cfgAutoExtend.checked = Boolean(cfg.autoExtendEnabled);
+    el.cfgAutoBackup.checked = cfg.autoBackupEnabled !== false;
+    el.cfgRemotePaths.value = cfg.backupRemotePaths || '/home/cc';
+    el.cfgBackupDir.value = cfg.backupLocalDir || '';
+  }
+
+  function readChameleonSettingsForm() {
+    return {
+      authUrl: el.cfgAuthUrl.value.trim() || 'https://chi.uc.chameleoncloud.org:5000/v3',
+      appCredId: el.cfgCredId.value.trim(),
+      appCredSecret: el.cfgCredSecret.value.trim(),
+      defaultUsername: el.cfgDefaultUser.value.trim() || 'cc',
+      pollIntervalSec: Math.max(30, Number(el.cfgPollSec.value) || 120),
+      defaultPrivateKeyPath: el.cfgDefaultKey.value.trim(),
+      notificationsEnabled: el.cfgNotifyEnabled.checked,
+      autoExtendEnabled: el.cfgAutoExtend.checked,
+      autoBackupEnabled: el.cfgAutoBackup.checked,
+      backupRemotePaths: el.cfgRemotePaths.value.trim() || '/home/cc',
+      backupLocalDir: el.cfgBackupDir.value.trim()
+    };
+  }
+
+  function switchChameleonTab(tabName) {
+    state.chameleon.activeTab = tabName;
+    document.querySelectorAll('[data-ctab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ctab === tabName);
+    });
+    document.querySelectorAll('[data-cpane]').forEach((p) => {
+      p.classList.toggle('active', p.dataset.cpane === tabName);
+    });
+    if (tabName === 'leases') renderChameleonLeases();
+    else if (tabName === 'calendar') renderHostCalendar();
+    else if (tabName === 'instances') renderChameleonInstances();
+    else if (tabName === 'settings') renderBackupArchives();
+  }
+
+  async function openChameleonPanel(preferredTab = null) {
+    el.chameleonBackdrop.classList.remove('hidden');
+    if (state.chameleon.config) populateChameleonSettingsForm(state.chameleon.config);
+    state.backups = await api.backup.list();
+    renderBackupArchives();
+    const targetTab = preferredTab || (state.chameleon.configured ? state.chameleon.activeTab : 'settings');
+    switchChameleonTab(targetTab);
+  }
+
+  function closeChameleonPanel() {
+    el.chameleonBackdrop.classList.add('hidden');
+  }
+
+  function updateChameleonBadge() {
+    const { configured, snapshot, error } = state.chameleon;
+    const badge = el.chameleonBadge;
+    badge.className = 'count-chip';
+
+    if (!configured) {
+      badge.textContent = 'Setup';
+      el.chameleonProjectLabel.textContent = 'Not configured';
+      el.chameleonProjectLabel.className = 'status-pill';
+      return;
+    }
+
+    if (error && !snapshot) {
+      badge.textContent = 'Err';
+      badge.classList.add('err');
+      el.chameleonProjectLabel.textContent = 'API Error';
+      return;
+    }
+
+    if (!snapshot) {
+      badge.textContent = '...';
+      el.chameleonProjectLabel.textContent = 'Syncing...';
+      return;
+    }
+
+    el.chameleonProjectLabel.textContent = `${snapshot.projectName || 'CHI@UC'} · ${snapshot.leases.length} lease(s)`;
+    el.chameleonProjectLabel.className = 'status-pill has-online';
+
+    const leases = snapshot.leases || [];
+    const active = leases.filter((l) => l.status === 'ACTIVE');
+    const errCount = leases.filter((l) => l.status === 'ERROR').length;
+    const soonCount = active.filter((l) => (l.endMs - Date.now()) / 3600000 <= 48).length;
+    const critCount = active.filter((l) => (l.endMs - Date.now()) / 3600000 <= 6).length;
+
+    if (critCount > 0 || errCount > 0) {
+      badge.classList.add('err');
+      badge.textContent = critCount > 0 ? `${critCount} <6h` : `${errCount} ERR`;
+    } else if (soonCount > 0) {
+      badge.classList.add('warn');
+      badge.textContent = `${soonCount} <48h`;
+    } else {
+      badge.classList.add('ok');
+      badge.textContent = `${active.length} Active`;
+    }
+  }
+
+  function applyChameleonPayload(payload) {
+    state.chameleon.configured = Boolean(payload && payload.configured);
+    state.chameleon.snapshot = (payload && payload.snapshot) || null;
+    state.chameleon.error = (payload && payload.error) || null;
+
+    showChameleonError(state.chameleon.error);
+    updateChameleonBadge();
+
+    // Refresh node cards with live lease countdowns
+    for (const h of state.hosts) patchNodeCard(h.id);
+
+    // Populate nodeType filter dropdown
+    const snap = state.chameleon.snapshot;
+    if (snap && Array.isArray(snap.nodeTypes) && snap.nodeTypes.length) {
+      const types = ['ALL', ...snap.nodeTypes];
+      if (!types.includes(state.chameleon.calNodeType)) {
+        state.chameleon.calNodeType = types.includes('storage_nvme') ? 'storage_nvme' : types[0];
+      }
+      el.calNodeType.innerHTML = types
+        .map((t) => `<option value="${escapeHtml(t)}"${t === state.chameleon.calNodeType ? ' selected' : ''}>${escapeHtml(t === 'ALL' ? 'All Node Types' : t)}</option>`)
+        .join('');
+    }
+
+    if (!el.chameleonBackdrop.classList.contains('hidden')) {
+      if (state.chameleon.activeTab === 'leases') renderChameleonLeases();
+      else if (state.chameleon.activeTab === 'calendar') renderHostCalendar();
+      else if (state.chameleon.activeTab === 'instances') renderChameleonInstances();
+    }
+  }
+
+  function renderChameleonLeases() {
+    const snap = state.chameleon.snapshot;
+    if (!state.chameleon.configured) {
+      el.leaseSummaryStrip.innerHTML = '';
+      el.leasesTableWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">Configure your CHI-231080 Application Credential in the <strong>Backup &amp; Settings</strong> tab to monitor live leases, countdowns, and auto-extend rules.</div>';
+      return;
+    }
+    if (!snap) {
+      el.leaseSummaryStrip.innerHTML = '';
+      el.leasesTableWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">Loading leases from Blazar API...</div>';
+      return;
+    }
+
+    const leases = snap.leases || [];
+    const active = leases.filter((l) => l.status === 'ACTIVE');
+    const pending = leases.filter((l) => l.status === 'PENDING');
+    const errors = leases.filter((l) => l.status === 'ERROR');
+    const queued = active.filter((l) => l.blockedAfter);
+    const inWindow = active.filter((l) => (l.endMs - Date.now()) / 3600000 <= 48);
+
+    el.leaseSummaryStrip.innerHTML = `
+      <div class="kv-box"><div class="kv-label">Active Leases</div><div class="kv-val">${active.length}</div></div>
+      <div class="kv-box"><div class="kv-label">In 48h Extend Window</div><div class="kv-val">${inWindow.length}</div></div>
+      <div class="kv-box"><div class="kv-label">Queued Behind</div><div class="kv-val">${queued.length}</div></div>
+      <div class="kv-box"><div class="kv-label">Pending / Error</div><div class="kv-val">${pending.length} / ${errors.length}</div></div>
+    `;
+
+    if (!leases.length) {
+      el.leasesTableWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">No active or pending leases found in this project.</div>';
+      return;
+    }
+
+    const rows = leases.map((l) => {
+      const remMs = l.endMs - Date.now();
+      const statusCls = l.status === 'ACTIVE' ? 'active' : l.status === 'PENDING' ? 'pending' : 'error';
+      const hostsLabel = (l.nodeNames && l.nodeNames.length)
+        ? l.nodeNames.join(', ')
+        : (l.floatingIpCount ? `${l.floatingIpCount} FIP only` : '—');
+      const queueCell = l.blockedAfter
+        ? `<span class="queue-tag">Booked behind (${escapeHtml(formatLocalDateTime(l.nextBookingStartIso))})</span>`
+        : l.nextBookingStartIso
+          ? `<span class="queue-tag open">Open (+${escapeHtml(l.freeGapHours)}h gap)</span>`
+          : '<span class="queue-tag open">Open after</span>';
+
+      const matchedHost = state.hosts.find((h) => normalizeName(h.name) === normalizeName(l.name));
+      const canExtend = l.status === 'ACTIVE' && !l.blockedAfter;
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(l.name)}</strong></td>
+          <td>${escapeHtml(hostsLabel)}</td>
+          <td><span class="status-badge ${statusCls}">${escapeHtml(l.status)}</span></td>
+          <td>${escapeHtml(formatLocalDateTime(l.endIso))}</td>
+          <td>${escapeHtml(formatRemaining(remMs))}</td>
+          <td>${queueCell}</td>
+          <td>
+            <div class="tool-group">
+              ${canExtend ? `<button class="btn btn-sm" data-extend-lease="${escapeHtml(l.id)}" data-max-before="${l.nextBookingStartIso ? new Date(l.nextBookingStartIso).getTime() : ''}">Extend</button>` : ''}
+              ${matchedHost ? `<button class="btn btn-sm" data-backup-host="${escapeHtml(matchedHost.id)}">Backup</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    el.leasesTableWrap.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr><th>Lease Name</th><th>Allocated Node</th><th>Status</th><th>Ends (Local)</th><th>Remaining</th><th>Calendar Queue</th><th>Actions</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+
+    el.leasesTableWrap.querySelectorAll('[data-extend-lease]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const leaseId = btn.dataset.extendLease;
+        const maxBeforeMs = btn.dataset.maxBefore ? Number(btn.dataset.maxBefore) : null;
+        btn.textContent = 'Extending...';
+        btn.disabled = true;
+        try {
+          await api.chameleon.extendLease(leaseId, { targetDaysFromNow: 6.9, maxBeforeMs });
+          showChameleonError(null);
+        } catch (err) {
+          showChameleonError(`Extend lease failed: ${err.message}`);
+        } finally {
+          btn.textContent = 'Extend';
+          btn.disabled = false;
+        }
+      });
+    });
+
+    el.leasesTableWrap.querySelectorAll('[data-backup-host]').forEach((btn) => {
+      btn.addEventListener('click', () => triggerNodeBackup(btn.dataset.backupHost));
+    });
+  }
+
+  function renderHostCalendar() {
+    const snap = state.chameleon.snapshot;
+    if (!snap || !Array.isArray(snap.calendarHosts) || !snap.calendarHosts.length) {
+      el.calGridWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">Configure Chameleon API credentials to load the live Blazar Host Calendar.</div>';
+      return;
+    }
+
+    const days = state.chameleon.calDays || 7;
+    const now = Date.now();
+    const startMs = now - 6 * 3600 * 1000;
+    const spanMs = days * 24 * 3600 * 1000;
+    const endMs = startMs + spanMs;
+    const nowPct = ((now - startMs) / spanMs) * 100;
+
+    const filterType = state.chameleon.calNodeType;
+    const hosts = snap.calendarHosts.filter((h) => filterType === 'ALL' || h.nodeType === filterType);
+
+    // Day headers
+    const dayTicks = [];
+    for (let i = 0; i < days; i++) {
+      const d = new Date(startMs + i * 24 * 3600 * 1000);
+      dayTicks.push(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
+    }
+
+    const gridLines = [];
+    for (let i = 1; i < days; i++) {
+      gridLines.push(`<div class="cal-grid-line" style="left:${((i / days) * 100).toFixed(2)}%"></div>`);
+    }
+    const gridLinesHtml = gridLines.join('');
+
+    const headerHtml = `
+      <div class="cal-header-row">
+        <div class="cal-host-label">Host (${hosts.length})</div>
+        <div class="cal-days-header" style="grid-template-columns: repeat(${days}, 1fr);">
+          ${dayTicks.map((lbl) => `<div class="cal-day-tick">${escapeHtml(lbl)}</div>`).join('')}
+        </div>
+      </div>
+    `;
+
+    const bodyRows = hosts.map((h) => {
+      const bars = (h.reservations || [])
+        .filter((r) => r.endMs > startMs && r.startMs < endMs)
+        .map((r) => {
+          const left = Math.max(0, ((r.startMs - startMs) / spanMs) * 100);
+          const right = Math.min(100, ((r.endMs - startMs) / spanMs) * 100);
+          const width = Math.max(0.8, right - left);
+          const label = r.isOwn ? (r.leaseName || 'Your Lease') : 'Booked';
+          const tip = `${label}\nStart: ${formatLocalDateTime(r.startIso)}\nEnd: ${formatLocalDateTime(r.endIso)}`;
+          return `<div class="cal-bar ${r.isOwn ? 'own' : 'other'}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%" title="${escapeHtml(tip)}">${escapeHtml(label)}</div>`;
+        })
+        .join('');
+
+      return `
+        <div class="cal-host-row">
+          <div class="cal-host-label" title="${escapeHtml(h.nodeType)} · ${h.vcpus} vCPU">
+            <span>${escapeHtml(h.nodeName)}</span>
+          </div>
+          <div class="cal-track">
+            ${gridLinesHtml}
+            <div class="cal-now-line" style="left:${nowPct.toFixed(2)}%"></div>
+            ${bars}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    el.calGridWrap.innerHTML = headerHtml + bodyRows;
+  }
+
+  function renderChameleonInstances() {
+    const snap = state.chameleon.snapshot;
+    if (!snap) {
+      el.instancesTableWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">Configure Chameleon API credentials to list and sync Nova instances.</div>';
+      return;
+    }
+    const instances = snap.instances || [];
+    if (!instances.length) {
+      el.instancesTableWrap.innerHTML = '<div style="padding:16px;" class="mono-dim">No active baremetal instances found in this project.</div>';
+      return;
+    }
+
+    const rows = instances.map((inst) => {
+      const inDeck = state.hosts.some(
+        (h) => normalizeName(h.name) === normalizeName(inst.name) || (inst.floatingIp && h.host === inst.floatingIp)
+      );
+      return `
+        <tr>
+          <td><strong>${escapeHtml(inst.name)}</strong></td>
+          <td><span class="status-badge ${inst.status === 'ACTIVE' ? 'active' : 'warn'}">${escapeHtml(inst.status)}</span></td>
+          <td>${escapeHtml(inst.privateIp || '—')}</td>
+          <td>${escapeHtml(inst.floatingIp || '—')}</td>
+          <td>${escapeHtml(inst.keyName || '—')}</td>
+          <td>${inDeck ? '<span class="queue-tag open">In SSH Deck</span>' : '<span class="status-badge pending">New</span>'}</td>
+        </tr>
+      `;
+    }).join('');
+
+    el.instancesTableWrap.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr><th>Instance Name</th><th>Status</th><th>Private IP</th><th>Floating IP</th><th>Key Pair</th><th>Sync State</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+
+  function renderBackupArchives() {
+    const list = state.backups || [];
+    if (!list.length) {
+      el.backupListWrap.innerHTML = '<div style="padding:12px;" class="mono-dim">No backup archives created yet. Click "Backup All Now" or use the Backup button on any node card.</div>';
+      return;
+    }
+    const rows = list.map((b) => `
+      <tr>
+        <td title="${escapeHtml(b.fullPath)}">${escapeHtml(b.fileName)}</td>
+        <td>${escapeHtml(formatBytes(b.size))}</td>
+        <td>${escapeHtml(b.reason)}</td>
+        <td>${escapeHtml(formatLocalDateTime(b.mtime))}</td>
+      </tr>
+    `).join('');
+    el.backupListWrap.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>Archive</th><th>Size</th><th>Trigger</th><th>Created</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+
+  async function triggerNodeBackup(hostId) {
+    if (state.backupBusy.has(hostId)) return;
+    state.backupBusy.add(hostId);
+    patchNodeCard(hostId);
+    try {
+      const res = await api.backup.runNode(hostId);
+      if (res && res.archives) {
+        state.backups = res.archives;
+        renderBackupArchives();
+      }
+      if (res && res.meta) {
+        el.backupStatusLine.textContent = `Saved ${res.meta.fileName} (${formatBytes(res.meta.bytes)})`;
+      }
+    } catch (err) {
+      el.backupStatusLine.textContent = `Backup failed: ${err.message}`;
+    } finally {
+      state.backupBusy.delete(hostId);
+      patchNodeCard(hostId);
+    }
+  }
+
   // IPC Subscriptions
   function bindIpcEvents() {
     api.events.onStatus((statusObj) => {
@@ -1566,6 +2189,21 @@
       if (state.logs.length > 250) state.logs.shift();
       renderLogs();
     });
+
+    api.events.onChameleonSnapshot((payload) => {
+      applyChameleonPayload(payload);
+    });
+
+    api.events.onHostsUpdated((hosts) => {
+      state.hosts = hosts;
+      renderNodeList();
+      renderChameleonInstances();
+    });
+
+    api.events.onBackupUpdated((archives) => {
+      state.backups = archives || [];
+      renderBackupArchives();
+    });
   }
 
   async function init() {
@@ -1575,23 +2213,41 @@
     bindGlobalEvents();
     bindIpcEvents();
 
-    const [hosts, connStates, logs, paths] = await Promise.all([
+    const [hosts, connStates, logs, paths, chamCfg, chamSnap, backups] = await Promise.all([
       api.hosts.list(),
       api.ssh.getStates(),
       api.ui.getLogs(),
-      api.ui.getPaths()
+      api.ui.getPaths(),
+      api.chameleon.getConfig(),
+      api.chameleon.getSnapshot(),
+      api.backup.list()
     ]);
 
     state.hosts = hosts;
     state.connStates = connStates;
     state.logs = logs;
+    state.chameleon.config = chamCfg;
+    state.backups = backups || [];
     if (paths && paths.logFilePath) {
       el.logFilePathLabel.textContent = paths.logFilePath;
     }
 
+    populateChameleonSettingsForm(chamCfg);
+    applyChameleonPayload(chamSnap);
     renderNodeList();
     renderLogs();
+    renderBackupArchives();
     updateWorkspaceChrome();
+
+    // Tick lease countdown labels every 30s locally
+    setInterval(() => {
+      if (!state.chameleon.snapshot) return;
+      updateChameleonBadge();
+      for (const h of state.hosts) patchNodeCard(h.id);
+      if (!el.chameleonBackdrop.classList.contains('hidden') && state.chameleon.activeTab === 'leases') {
+        renderChameleonLeases();
+      }
+    }, 30000);
   }
 
   init();

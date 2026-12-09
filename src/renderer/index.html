@@ -56,6 +56,10 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btnChameleon" class="btn btn-quiet" title="Open Chameleon Lease Guard, Host Calendar, and Backup Settings">
+          <span>Chameleon</span>
+          <span id="chameleonBadge" class="count-chip">Setup</span>
+        </button>
         <button id="btnToggleBroadcast" class="btn btn-quiet" title="Broadcast one command to all connected nodes">Broadcast</button>
         <button id="btnToggleLogs" class="btn btn-quiet" title="Toggle Session Activity Log">
           <span>Logs</span>
@@ -142,6 +146,154 @@
         <span id="dockStats" class="mono-dim">0 windows</span>
       </div>
     </footer>
+  </div>
+
+  <!-- Chameleon Lease Guard & Auto-Backup Modal Panel -->
+  <div id="chameleonBackdrop" class="modal-backdrop hidden">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="chameleonModalTitle">
+      <div class="modal-header">
+        <div class="chameleon-head-left">
+          <h2 id="chameleonModalTitle" class="modal-title">Chameleon Lease Guard</h2>
+          <span id="chameleonProjectLabel" class="status-pill">Not configured</span>
+        </div>
+        <div class="chameleon-head-right">
+          <div class="segmented" role="tablist">
+            <button class="seg-btn active" data-ctab="leases">Leases</button>
+            <button class="seg-btn" data-ctab="calendar">Host Calendar</button>
+            <button class="seg-btn" data-ctab="instances">Instances</button>
+            <button class="seg-btn" data-ctab="settings">Backup &amp; Settings</button>
+          </div>
+          <button id="btnChameleonRefresh" class="btn btn-sm">Refresh</button>
+          <button id="btnCloseChameleon" class="icon-btn" aria-label="Close panel">&times;</button>
+        </div>
+      </div>
+
+      <div id="chameleonErrorBanner" class="chameleon-banner hidden"></div>
+
+      <div class="chameleon-body">
+        <!-- Tab 1: Leases & Guard -->
+        <div class="ctab-pane active" data-cpane="leases">
+          <div id="leaseSummaryStrip" class="tele-meta-strip"></div>
+          <div id="leasesTableWrap" class="chameleon-table-wrap"></div>
+        </div>
+
+        <!-- Tab 2: Host Calendar -->
+        <div class="ctab-pane" data-cpane="calendar">
+          <div class="cal-toolbar">
+            <div class="tool-group">
+              <label class="mono-dim" for="calNodeType">Node Type</label>
+              <select id="calNodeType" class="select-input"></select>
+              <label class="mono-dim" for="calDays">Window</label>
+              <select id="calDays" class="select-input">
+                <option value="7" selected>7 days</option>
+                <option value="14">14 days</option>
+              </select>
+            </div>
+            <div class="cal-legend">
+              <span><i class="legend-swatch own"></i>Your Lease</span>
+              <span><i class="legend-swatch other"></i>Other Reservation</span>
+              <span><i class="legend-swatch now"></i>Now</span>
+            </div>
+          </div>
+          <div id="calGridWrap" class="cal-grid-wrap"></div>
+        </div>
+
+        <!-- Tab 3: Instances & Sync -->
+        <div class="ctab-pane" data-cpane="instances">
+          <div class="cal-toolbar">
+            <span class="mono-dim">Active baremetal instances from Nova compute API</span>
+            <button id="btnSyncInstances" class="btn btn-primary btn-sm">Sync All to SSH Deck</button>
+          </div>
+          <div id="instancesTableWrap" class="chameleon-table-wrap"></div>
+        </div>
+
+        <!-- Tab 4: Backup & Settings -->
+        <div class="ctab-pane" data-cpane="settings">
+          <div class="settings-grid">
+            <form id="chameleonSettingsForm" class="settings-card">
+              <h3 class="tele-section-title">Chameleon API (Application Credential)</h3>
+              <p class="settings-hint">
+                In CHI@UC, select project <strong>CHI-231080</strong>, open <strong>Identity &gt; Application Credentials &gt; Create</strong> (role: <code>member</code>), then paste the ID and Secret below. Credentials are stored locally only.
+              </p>
+              <div class="form-row">
+                <label for="cfgAuthUrl">Keystone Auth URL</label>
+                <input id="cfgAuthUrl" type="text" placeholder="https://chi.uc.chameleoncloud.org:5000/v3" />
+              </div>
+              <div class="form-row">
+                <label for="cfgCredId">Application Credential ID</label>
+                <input id="cfgCredId" type="text" autocomplete="off" placeholder="Paste Application Credential ID" />
+              </div>
+              <div class="form-row">
+                <label for="cfgCredSecret">Application Credential Secret</label>
+                <input id="cfgCredSecret" type="password" autocomplete="off" placeholder="Paste Application Credential Secret" />
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="cfgDefaultUser">Sync Default User</label>
+                  <input id="cfgDefaultUser" type="text" value="cc" />
+                </div>
+                <div class="form-row">
+                  <label for="cfgPollSec">Poll Interval (sec)</label>
+                  <input id="cfgPollSec" type="number" min="30" max="3600" value="120" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="cfgDefaultKey">Sync Default Private Key (.pem)</label>
+                <div class="input-with-btn">
+                  <input id="cfgDefaultKey" type="text" placeholder="C:\key\yizzz-mj-trace.pem" />
+                  <button type="button" id="btnCfgPickKey" class="btn">Browse</button>
+                </div>
+              </div>
+
+              <h3 class="tele-section-title" style="margin-top:6px;">Lease Guard &amp; Automation</h3>
+              <label class="check-row">
+                <input id="cfgNotifyEnabled" type="checkbox" checked />
+                <span>Windows push notifications at 48h, 12h, 3h, and 1h before expiry</span>
+              </label>
+              <label class="check-row">
+                <input id="cfgAutoExtend" type="checkbox" />
+                <span>Auto-extend lease inside 48h window (only when slot behind is free)</span>
+              </label>
+              <label class="check-row">
+                <input id="cfgAutoBackup" type="checkbox" checked />
+                <span>Auto-backup matching nodes at H-2h before lease expiry</span>
+              </label>
+
+              <div class="form-row">
+                <label for="cfgRemotePaths">Remote Backup Paths (comma-separated)</label>
+                <input id="cfgRemotePaths" type="text" placeholder="/home/cc, /mnt/nvme/results" />
+              </div>
+              <div class="form-row">
+                <label for="cfgBackupDir">Local Backup Folder</label>
+                <div class="input-with-btn">
+                  <input id="cfgBackupDir" type="text" />
+                  <button type="button" id="btnPickBackupDir" class="btn">Browse</button>
+                </div>
+              </div>
+
+              <div id="cfgTestResult" class="mono-dim"></div>
+              <div class="settings-actions">
+                <button type="button" id="btnTestChameleon" class="btn">Test API</button>
+                <button type="button" id="btnTestNotify" class="btn">Test Notification</button>
+                <button type="submit" class="btn btn-primary" style="margin-left:auto;">Save Settings</button>
+              </div>
+            </form>
+
+            <div class="settings-card">
+              <div class="cal-toolbar" style="padding:0 0 8px;border:none;background:transparent;">
+                <h3 class="tele-section-title" style="margin:0;">Local Backup Archives (.tar.gz)</h3>
+                <div class="tool-group">
+                  <button type="button" id="btnOpenBackupDir" class="btn btn-sm">Open Folder</button>
+                  <button type="button" id="btnBackupAllNow" class="btn btn-primary btn-sm">Backup All Now</button>
+                </div>
+              </div>
+              <div id="backupStatusLine" class="mono-dim" style="margin-bottom:8px;">Ready for on-demand or H-2h pre-expiry tar/SSH backup.</div>
+              <div id="backupListWrap" class="backup-list-wrap"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Add / Edit Node Modal -->

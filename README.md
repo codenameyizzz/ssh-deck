@@ -24,6 +24,12 @@ Freeform draggable and resizable floating windows with cascade/tile controls, mu
 
 ![Floating Windows Light Theme](docs/screenshots/03-floating-light.png)
 
+### Chameleon Cloud Lease Guard and Host Calendar
+
+Integrated CHI@UC Blazar Host Calendar (`storage_nvme` `P3-SSD-001` through `P3-SSD-010`), live lease countdown badges in the sidebar, queue-behind detection, 1-click or automatic lease extension within the 48-hour window, instance sync, and pre-expiry `tar`/SSH backup automation.
+
+![Chameleon Host Calendar and Lease Guard](docs/screenshots/04-chameleon-host-calendar.png)
+
 ## Features
 
 - **Dual Workspace Modes (`Fixed Grid` and `Floating`):** Switch between a structured non-overlapping grid (`Auto`, `1C`, `2C`, `3C` columns) and freeform draggable/resizable floating windows (`Tile`, `Cascade`, minimize to bottom dock, maximize/restore).
@@ -32,6 +38,13 @@ Freeform draggable and resizable floating windows with cascade/tile controls, mu
 - **SFTP File Explorer:** Navigate remote directories (including virtual files under `/proc`), preview text and log files up to 256 KB with binary detection, and download files through the native Windows save dialog.
 - **Live Device Telemetry:** Polls connected nodes over the existing multiplexed SSH connection every 3 seconds without extra remote agents, reporting latency (RTT), CPU utilization, RAM/swap usage, network RX/TX rate, block devices (`lsblk`), mounted filesystems (`df`), and top processes (`ps`).
 - **Dual Theme Support:** Switch between Dark Industrial and Light Precision themes, updating the UI, `xterm.js` ANSI palette, and Windows native titlebar overlay together.
+- **Chameleon Cloud Lease Guard (`v1.1.0`):** Connects directly to OpenStack Keystone (`:5000/v3`), Blazar (`:1234/v1`), and Nova (`:8774/v2.1`) via a locally stored Application Credential:
+  - Live lease countdowns on sidebar node cards and a dedicated `Leases` table with queue-behind conflict detection.
+  - Built-in Gantt **Host Calendar** (`storage_nvme` and other node types) showing your reservations alongside other bookings.
+  - Windows native desktop notifications at 48h, 12h, 3h, and 1h before lease expiry, plus error-state alerts.
+  - 1-click lease extension and optional automatic extension inside the 48-hour window when no reservation is queued behind.
+  - 1-click Nova instance sync to import active baremetal hostnames and floating IPs into `hosts.json`.
+- **Pre-Expiry Auto-Backup (`v1.1.0`):** Streams `.tar.gz` archives of configured remote paths directly over SSH to a local Windows folder on demand (`Backup` / `Backup All Now`) or automatically 2 hours before a lease expires.
 - **Local Inventory and Logging:** Manage hosts via the `+ Node` and `Edit` dialogs (persisted to `hosts.json`) and review timestamped connection events in the session log drawer and `ssh-login-history.log`.
 
 ## Download Prebuilt Releases
@@ -47,10 +60,12 @@ Download `SSH-Deck-<version>-portable.exe` and run it directly. No installation 
 
 | Layer | File | Responsibility |
 | :--- | :--- | :--- |
-| Main Process | `src/main/main.js` | Window lifecycle, `hosts.json` persistence, native file dialogs, IPC handlers |
+| Main Process | `src/main/main.js` | Window lifecycle, `hosts.json` persistence, native notifications, lease guard scheduler, IPC handlers |
 | SSH Engine | `src/main/sshManager.js` | Persistent `ssh2` connections, PTY shell multiplexing, SFTP client, telemetry parser |
+| Chameleon Client | `src/main/chameleonClient.js` | OpenStack Keystone v3 auth, Blazar lease & host calendar queries, lease extension, Nova instance sync |
+| Backup Manager | `src/main/backupManager.js` | Remote `tar -czf -` streaming over SSH into local `.tar.gz` archives and `.meta.json` manifests |
 | Preload Bridge | `src/main/preload.js` | `contextBridge` API surface (`window.sshDeck`) with `contextIsolation: true` |
-| Renderer UI | `src/renderer/index.html`, `styles.css`, `app.js` | Workspace window manager (Fixed Grid / Floating), `xterm.js`, SFTP UI, telemetry renderer |
+| Renderer UI | `src/renderer/index.html`, `styles.css`, `app.js` | Workspace window manager (Fixed Grid / Floating), `xterm.js`, SFTP UI, telemetry renderer, Lease Guard panel |
 
 ## Running from Source
 

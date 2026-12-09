@@ -30,16 +30,36 @@ contextBridge.exposeInMainWorld('sshDeck', {
     download: (hostId, remotePath, suggestedName) =>
       ipcRenderer.invoke('sftp:download', { hostId, remotePath, suggestedName })
   },
+  chameleon: {
+    getConfig: () => ipcRenderer.invoke('chameleon:getConfig'),
+    saveConfig: (cfg) => ipcRenderer.invoke('chameleon:saveConfig', cfg),
+    test: (cfg) => ipcRenderer.invoke('chameleon:test', cfg),
+    refresh: () => ipcRenderer.invoke('chameleon:refresh'),
+    getSnapshot: () => ipcRenderer.invoke('chameleon:getSnapshot'),
+    extendLease: (leaseId, options) => ipcRenderer.invoke('chameleon:extendLease', { leaseId, options }),
+    syncInstances: () => ipcRenderer.invoke('chameleon:syncInstances')
+  },
+  backup: {
+    runNode: (hostId) => ipcRenderer.invoke('backup:runNode', { hostId }),
+    runAll: () => ipcRenderer.invoke('backup:runAll'),
+    list: () => ipcRenderer.invoke('backup:list'),
+    pickDir: () => ipcRenderer.invoke('backup:pickDir'),
+    openDir: () => ipcRenderer.invoke('backup:openDir')
+  },
   ui: {
     setTheme: (theme) => ipcRenderer.invoke('ui:setTheme', theme),
     getLogs: () => ipcRenderer.invoke('logs:getRecent'),
-    getPaths: () => ipcRenderer.invoke('app:getPaths')
+    getPaths: () => ipcRenderer.invoke('app:getPaths'),
+    testNotification: () => ipcRenderer.invoke('notify:test')
   },
   events: {
     onStatus: (cb) => onChannel('ssh:status', cb),
     onTelemetry: (cb) => onChannel('ssh:telemetry', cb),
     onPtyData: (cb) => onChannel('ssh:pty-data', cb),
     onPtyExit: (cb) => onChannel('ssh:pty-exit', cb),
-    onLog: (cb) => onChannel('ssh:log', cb)
+    onLog: (cb) => onChannel('ssh:log', cb),
+    onChameleonSnapshot: (cb) => onChannel('chameleon:snapshot', cb),
+    onHostsUpdated: (cb) => onChannel('hosts:updated', cb),
+    onBackupUpdated: (cb) => onChannel('backup:updated', cb)
   }
 });

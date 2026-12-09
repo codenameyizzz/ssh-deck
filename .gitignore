@@ -2,8 +2,11 @@
 node_modules/
 dist/
 
-# Local private inventory, logs, and SSH keys
+# Local private inventory, credentials, backups, logs, and SSH keys
 hosts.json
+chameleon-config.json
+guard-state.json
+backups/
 ssh-login-history.log
 ssh-status-report.md
 *.log
